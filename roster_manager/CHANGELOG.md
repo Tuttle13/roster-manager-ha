@@ -1,10 +1,10 @@
-## 0.7.3
-- Pilot Logbook feed: if sending the rostered flights fails (for example while Home Assistant is restarting), it tries again every 5 minutes instead of waiting 6 hours. Each send is noted in the app's log.
-
 ## 0.7.2
-- Sends your upcoming rostered flights (flight number, ports, planned times, aircraft, planned flight time) to the Pilot Logbook on this Home Assistant, so a new logbook entry made during a rostered flight is pre-filled with its route and flight time, even offline. Runs by itself after each capture and every few hours; does nothing if Pilot Logbook isn't installed.
+- Fix crash on some iPads/older webviews: "crypto.randomUUID is not a function". Now uses a fallback that works everywhere.
+- Importing a period with no roster (e.g. a future roster not yet published) now says "nothing reported" cleanly instead of erroring, and offers an empty roster to fill by hand.
+- Main screen shows an Automatic capture card: On/Off and the next scheduled download.
 
 ## 0.7.1
+- Manual duty editor now has a Flight time field (so hand-entered flights carry FT too, and you can make a quick test flight).
 - Authenticator key: a dedicated "Save key" button and a Saved/Not set status, so the key is actually stored (Check key alone never saved it).
 - Clearer capture steps when Microsoft asks for MFA: says whether it switched to a code, couldn't switch, or has no key saved.
 - Tip: set your Microsoft default sign-in method to "Authenticator app or hardware token - code" so it shows a code box directly.

@@ -3,6 +3,7 @@
 //   - server-side (Node, for scheduled runs), setDirectAuth() makes calls go straight to Google
 //     with a bearer token. Same calendar/Drive logic either way.
 import { addDays } from './dates.js';
+import { uuid } from './uid.js';
 import { APP_TAG } from './events.js';
 
 export class AuthError extends Error {}
@@ -141,7 +142,7 @@ export async function ensureFolders(saved, rootName = 'My Roster') {
 }
 
 export async function uploadJson(folderId, name, data) {
-  const boundary = `prm${crypto.randomUUID().replace(/-/g, '')}`;
+  const boundary = `prm${uuid().replace(/-/g, '')}`;
   const meta = { name, parents: [folderId], mimeType: 'application/json' };
   const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${boundary}\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(data, null, 1)}\r\n--${boundary}--`;
   return gfetch(`${UPLOAD}/files?uploadType=multipart&fields=id,name,createdTime`, { method: 'POST', body, headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, timeout: 90000 });

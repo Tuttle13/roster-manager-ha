@@ -7,6 +7,7 @@
 // To add a parser: register({ id, label, detect(capture) -> bool, parse(capture, period) -> { duties, warnings } }).
 
 import { newDuty } from './model.js';
+import { uuid } from './uid.js';
 import { stampToUtc } from './tz.js';
 
 const parsers = [];
@@ -34,7 +35,7 @@ export function readClipboardPayload(text) {
 export function parseCapture(capture, period) {
   if (Array.isArray(capture.duties)) {
     return {
-      parserId: 'structured', duties: capture.duties.map(d => newDuty({ ...d, id: crypto.randomUUID(), source: 'parsed' })), warnings: [],
+      parserId: 'structured', duties: capture.duties.map(d => newDuty({ ...d, id: uuid(), source: 'parsed' })), warnings: [],
     };
   }
   const p = parsers.find(x => { try { return x.detect(capture); } catch { return false; } });

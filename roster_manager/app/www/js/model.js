@@ -15,6 +15,7 @@
 // stamp = { dt: 'YYYY-MM-DDTHH:MM', basis: 'local' | 'utc', port: 'BNE' }
 
 import { parseDate } from './dates.js';
+import { uuid } from './uid.js';
 import { stampToUtc, tzFor } from './tz.js';
 
 export const DUTY_TYPES = {
@@ -31,7 +32,7 @@ export const DUTY_TYPES = {
 
 export function newDuty(partial = {}) {
   return {
-    id: crypto.randomUUID(), type: 'FLIGHT', date: '', code: '', flightNumber: '', dep: '', arr: '',
+    id: uuid(), type: 'FLIGHT', date: '', code: '', flightNumber: '', dep: '', arr: '',
     start: null, end: null, report: null, release: null, actualStart: null, actualEnd: null,
     aircraft: '', flightTime: '', notes: '', annotations: [], source: 'manual', edited: false, raw: '',
     ...partial,

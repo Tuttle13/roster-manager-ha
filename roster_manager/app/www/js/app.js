@@ -1,4 +1,5 @@
 import { api, kv, captures, log, exportAll, importAll, wipeAll } from './db.js';
+import { uuid } from './uid.js';
 import { defaultPeriod, validatePeriod, periodEnd, prettyDate, prettyRange, addDays, latestPublished, nextPublication } from './dates.js';
 import { setOverrides, isValidTz, tzFor, stampToUtc, utcToZoned } from './tz.js';
 import { DUTY_TYPES, newDuty, validateRoster, validateDuty, sortDuties, assignKeys, isAllDay } from './model.js';
@@ -6,14 +7,14 @@ import { readClipboardPayload, parseCapture, captureText } from './parser.js';
 import { planSync, eventTitle, CATEGORIES } from './events.js';
 import * as G from './google.js';
 
-export const APP_VERSION = '0.7.1 (Home Assistant)';
+export const APP_VERSION = '0.7.2 (Home Assistant)';
 
 const DEFAULT_SETTINGS = {
   sabreUrl: 'https://cia.virginaustralia.com/cia/index.page',
   msEmail: 'piran.gartner@virginaustralia.com',
   sabreUserId: '21032',
   rosterUrl: '',
-  cycleAnchor: '20.7.12-21',
+  cycleAnchor: '20.7.22-21',
   homeBase: 'MEL',
   emojiTitles: true,
   flightSpan: 'duty',
@@ -173,7 +174,7 @@ async function backupToDrive(capture, onStep = () => {}) {
 // ---------------- views ----------------
 async function viewHome() {
   setActiveTab('home');
-  const [lastCapture, lastSync, lastBackup, caps] = await Promise.all([kv.get('lastCapture'), kv.get('lastSync'), kv.get('lastBackup'), captures.list()]);
+  const [lastCapture, lastSync, lastBackup, caps, auto] = await Promise.all([kv.get('lastCapture'), kv.get('lastSync'), kv.get('lastBackup'), captures.list(), api('auto/status').catch(() => null)]);
   const pending = caps.find(c => c.status === 'imported' || c.status === 'confirmed' || c.status === 'sync-partial');
   const syncState = !lastSync ? ['none', 'Not synced yet'] : lastSync.ok ? ['ok', `Synced ${fmtWhen(lastSync.at)}`] : ['bad', `Last sync had problems (${fmtWhen(lastSync.at)})`];
   const backupState = !lastBackup ? ['none', 'No backup yet'] : lastBackup.ok ? ['ok', `Backed up ${fmtWhen(lastBackup.at)}`] : ['bad', `Backup failed ${fmtWhen(lastBackup.at)}`];
@@ -193,6 +194,15 @@ async function viewHome() {
       <div class="card"><h3>Google Drive backup</h3>
         <p class="status ${backupState[0]}">${esc(backupState[1])}</p>
         ${lastBackup && !lastBackup.ok ? `<p class="muted">${esc(lastBackup.error || '')}</p>` : ''}</div>
+      ${auto ? (() => {
+        if (!auto.enabled) return '<div class="card"><h3>Automatic capture</h3><p class="status none">Off</p><p class="muted">Turn on in <a href="#/settings">Settings</a> to auto-download each new roster on publication day.</p></div>';
+        const st = auto.state || {};
+        let line = '';
+        if (st.status === 'retrying' && st.nextAttemptAt) line = `Retrying — next try ${esc(fmtWhen(st.nextAttemptAt))}`;
+        else if (st.status === 'failed') line = `Needs you: ${esc(st.lastError || 'see History')}`;
+        else if (auto.next) line = `Next: ${esc(prettyRange(auto.next.period.start, auto.next.period.end))}${auto.nextFirstAttempt ? `, ${esc(fmtWhen(auto.nextFirstAttempt))}` : ''}`;
+        return `<div class="card"><h3>Automatic capture</h3><p class="status ok">On</p><p class="muted">${line}</p></div>`;
+      })() : ''}
     </section>
     ${G.knownStatus() && !G.knownStatus().connected ? '<div class="notice warn">Google isn\'t connected yet. <a href="#/settings">Settings → Google account</a></div>' : ''}`;
 }
@@ -255,8 +265,13 @@ async function viewCapture() {
 
   const importRaw = async (raw, period) => {
     const parsed = parseCapture(raw, period);
+    if (!parsed.duties.length) {
+      const go = await confirmBox(`No duties were found for ${prettyRange(period.start, period.end)}. This usually means the roster for these dates isn't published yet. Open an empty roster anyway (to add duties by hand)?`, 'Open empty', false);
+      await log.add({ kind: 'capture', ok: true, message: `Capture for ${period.start} to ${period.end}: nothing reported (no duties)` });
+      if (!go) { toast('Nothing to import — roster may not be published yet.', 'info', 6000); return; }
+    }
     const c = {
-      id: crypto.randomUUID(), createdAt: new Date().toISOString(), period, status: 'imported',
+      id: uuid(), createdAt: new Date().toISOString(), period, status: 'imported',
       raw, parserId: parsed.parserId, parseWarnings: parsed.warnings, duties: parsed.duties,
     };
     await captures.put(c);
@@ -295,7 +310,7 @@ async function viewCapture() {
   });
   $('#manualStart').addEventListener('click', async () => {
     const period = periodOk(); if (!period) return;
-    const c = { id: crypto.randomUUID(), createdAt: new Date().toISOString(), period, status: 'imported', raw: null, parserId: 'manual', parseWarnings: [], duties: [] };
+    const c = { id: uuid(), createdAt: new Date().toISOString(), period, status: 'imported', raw: null, parserId: 'manual', parseWarnings: [], duties: [] };
     await captures.put(c);
     await log.add({ kind: 'capture', ok: true, captureId: c.id, message: `Started manual roster for ${period.start} to ${period.end}` });
     nav(`#/review/${c.id}`);
@@ -439,7 +454,7 @@ function editDuty(c, dutyId) {
         ${stampField('actualStart', 'Actual departure', d.actualStart)}
         ${stampField('actualEnd', 'Actual arrival', d.actualEnd)}
       </details>
-      <div class="row"><label>Aircraft<input name="aircraft" value="${esc(d.aircraft)}"></label></div>
+      <div class="row"><label>Aircraft<input name="aircraft" value="${esc(d.aircraft)}"></label><label>Flight time (h:mm)<input name="flightTime" value="${esc(d.flightTime || '')}" placeholder="01:25"></label></div>
       <label>Notes<textarea name="notes" rows="3">${esc(d.notes)}</textarea></label>
       <div id="editMsgs"></div>
     </form>
@@ -459,7 +474,7 @@ function editDuty(c, dutyId) {
     return {
       ...d, type: g('type'), date: g('date'), flightNumber: g('flightNumber').toUpperCase().replace(/\s+/g, ''), code: g('code').toUpperCase(),
       dep, arr, report: st('report'), start: st('start'), end: st('end'), release: st('release'), actualStart: st('actualStart'), actualEnd: st('actualEnd'),
-      aircraft: g('aircraft'), notes: g('notes'), edited: true,
+      aircraft: g('aircraft'), flightTime: g('flightTime'), notes: g('notes'), edited: true,
     };
   };
   const showMsgs = () => {
@@ -715,7 +730,7 @@ async function viewSettings() {
       <p class="muted">Each new roster is published on a Friday afternoon and every 4 weeks after. With this on, the app fetches that new period on publication day (first try at a random time between ${settings.autoStartHour || 15}:00 and ${(settings.autoStartHour || 15) + 1}:00), retrying every ${settings.retryMinutes || 20} min if Sabre is down, then adds it to your calendar and backs it up — no taps. It only adds and updates; it never deletes. Needs the work passwords saved, Google connected, and (for a no-phone run) the authenticator key above.</p>
       <label class="check"><input type="checkbox" id="autoEnabled" ${settings.autoEnabled ? 'checked' : ''}> Turn on automatic Friday capture</label>
       <div class="row">
-        <label>Next roster is published<input id="autoAnchor" type="date" value="${esc(settings.autoAnchorPublish || '20.7.12-11')}"></label>
+        <label>Next roster is published<input id="autoAnchor" type="date" value="${esc(settings.autoAnchorPublish || '20.7.22-11')}"></label>
         <label>Days from publish to roster start<input id="autoOffset" type="number" min="0" max="28" value="${settings.autoOffsetStart ?? 10}"></label>
       </div>
       <div class="row">
