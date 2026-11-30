@@ -1,6 +1,7 @@
 """Roster Manager HA app: web server behind Home Assistant ingress (port 8099)."""
 
 import asyncio
+import re
 import json
 import os
 from pathlib import Path
@@ -8,12 +9,13 @@ from pathlib import Path
 from aiohttp import web
 
 import google_api
+import logbook_feed
 import sabre
 import scheduler
 import store
 
 WWW = Path(__file__).parent / "www"
-VERSION = "0.7.2"
+VERSION = "0.7.4"
 # Home Assistant's ingress proxy. Nothing else may talk to this app.
 ALLOWED_PEERS = {"172.30.32.2"} | ({"127.0.0.1", "::1"} if os.environ.get("DEV") else set())
 
@@ -24,7 +26,7 @@ DEFAULT_SETTINGS = {
     "sabreUserId": "21032",
     "browserTz": "Australia/Sydney",
     "autoEnabled": False,
-    "autoAnchorPublish": "20.7.22-11",
+    "autoAnchorPublish": "2026-12-11",
     "autoOffsetStart": 10,
     "autoStartHour": 15,
     "retryMinutes": 20,
@@ -38,6 +40,9 @@ DEFAULT_SETTINGS = {
 def settings():
     s = dict(DEFAULT_SETTINGS)
     s.update(store.kv_get("settings", {}) or {})
+    # Guard: a missing/invalid publish anchor must never break the scheduler.
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(s.get("autoAnchorPublish", ""))):
+        s["autoAnchorPublish"] = DEFAULT_SETTINGS["autoAnchorPublish"]
     return s
 
 
@@ -303,6 +308,17 @@ async def auto_test_notify(_):
     return web.json_response({"ok": True})
 
 
+@routes.get("/api/logbook/status")
+async def logbook_status(_):
+    return web.json_response(logbook_feed.status())
+
+
+@routes.post("/api/logbook/push")
+async def logbook_push(_):
+    await logbook_feed.push()
+    return web.json_response(logbook_feed.status())
+
+
 @routes.get("/api/version")
 async def version(_):
     return web.json_response({"version": VERSION})
@@ -310,6 +326,7 @@ async def version(_):
 
 async def _on_start(app):
     scheduler.start_background()
+    logbook_feed.start_background()
 
 
 def make_app():

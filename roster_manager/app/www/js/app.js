@@ -7,14 +7,14 @@ import { readClipboardPayload, parseCapture, captureText } from './parser.js';
 import { planSync, eventTitle, CATEGORIES } from './events.js';
 import * as G from './google.js';
 
-export const APP_VERSION = '0.7.2 (Home Assistant)';
+export const APP_VERSION = '0.7.4 (Home Assistant)';
 
 const DEFAULT_SETTINGS = {
   sabreUrl: 'https://cia.virginaustralia.com/cia/index.page',
   msEmail: 'piran.gartner@virginaustralia.com',
   sabreUserId: '21032',
   rosterUrl: '',
-  cycleAnchor: '20.7.22-21',
+  cycleAnchor: '2026-12-21',
   homeBase: 'MEL',
   emojiTitles: true,
   flightSpan: 'duty',
@@ -730,7 +730,7 @@ async function viewSettings() {
       <p class="muted">Each new roster is published on a Friday afternoon and every 4 weeks after. With this on, the app fetches that new period on publication day (first try at a random time between ${settings.autoStartHour || 15}:00 and ${(settings.autoStartHour || 15) + 1}:00), retrying every ${settings.retryMinutes || 20} min if Sabre is down, then adds it to your calendar and backs it up — no taps. It only adds and updates; it never deletes. Needs the work passwords saved, Google connected, and (for a no-phone run) the authenticator key above.</p>
       <label class="check"><input type="checkbox" id="autoEnabled" ${settings.autoEnabled ? 'checked' : ''}> Turn on automatic Friday capture</label>
       <div class="row">
-        <label>Next roster is published<input id="autoAnchor" type="date" value="${esc(settings.autoAnchorPublish || '20.7.22-11')}"></label>
+        <label>Next roster is published<input id="autoAnchor" type="date" value="${esc(/^\d{4}-\d{2}-\d{2}$/.test(settings.autoAnchorPublish || '') ? settings.autoAnchorPublish : '2026-12-11')}"></label>
         <label>Days from publish to roster start<input id="autoOffset" type="number" min="0" max="28" value="${settings.autoOffsetStart ?? 10}"></label>
       </div>
       <div class="row">
@@ -748,6 +748,12 @@ async function viewSettings() {
         ${settings.notifyService ? '<button class="btn" id="testNotify">Send a test notification</button>' : ''}
       </div>
       <div id="autoStatus" class="muted"></div>
+    </section>
+    <section class="panel">
+      <h3>Pilot Logbook feed</h3>
+      <p class="muted">Sends your upcoming flights (route, UTC times, aircraft, flight time) to the Pilot Logbook app on this Home Assistant, so it can pre-fill entries offline. Runs automatically; does nothing if the Pilot Logbook isn't installed.</p>
+      <p id="lbStatus" class="muted">Checking…</p>
+      <button class="btn" id="lbPush" type="button">Send to logbook now</button>
     </section>
     <section class="panel">
       <h3>About</h3>
@@ -878,7 +884,7 @@ async function viewSettings() {
   $('#saveAuto')?.addEventListener('click', async () => {
     await saveSettings({
       autoEnabled: $('#autoEnabled').checked,
-      autoAnchorPublish: $('#autoAnchor').value,
+      autoAnchorPublish: /^\d{4}-\d{2}-\d{2}$/.test($('#autoAnchor').value) ? $('#autoAnchor').value : '2026-12-11',
       autoOffsetStart: +$('#autoOffset').value || 10,
       autoStartHour: Math.max(0, Math.min(23, +$('#autoHour').value || 15)),
       retryMinutes: Math.max(5, +$('#retryMin').value || 20),
@@ -912,6 +918,17 @@ async function viewSettings() {
     } catch { /* ignore */ }
   }
   refreshAutoStatus();
+  (async () => {
+    try {
+      const s = await api('logbook/status');
+      const el = $('#lbStatus'); if (el) el.textContent = s.lastSent ? `Last sent ${fmtWhen(s.lastSent)} — ${s.sectors} flight(s), result: ${s.lastResult || '—'}.` : 'Not sent yet (sends a few seconds after start-up, or tap below).';
+    } catch { /* ignore */ }
+  })();
+  $('#lbPush')?.addEventListener('click', async ev => {
+    setBusy(ev.currentTarget, true, 'Sending…');
+    try { const s = await api('logbook/push', { method: 'POST' }); toast(s.lastResult === 'ok' ? `Sent ${s.sectors} flights to the logbook.` : `Logbook: ${s.lastResult || 'no response'}`, s.lastResult === 'ok' ? 'ok' : 'info', 6000); const el = $('#lbStatus'); if (el) el.textContent = s.lastSent ? `Last sent ${fmtWhen(s.lastSent)} — ${s.sectors} flight(s), result: ${s.lastResult || '—'}.` : ''; } catch (e) { toast(e.message, 'error'); }
+    setBusy(ev.currentTarget, false);
+  });
   $('#wipe').addEventListener('click', async () => {
     if (!(await confirmBox('Erase all rosters, history, settings, saved passwords and the Google connection from the app? Google Calendar and Drive are not touched.', 'Erase', true))) return;
     await wipeAll(); await loadSettings(); toast('Erased.'); nav('#/');

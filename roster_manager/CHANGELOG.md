@@ -1,3 +1,7 @@
+## 0.7.4
+- Reconciles versions after a parallel 0.7.3: this release contains the 0.7.0-0.7.2 fixes AND the Pilot Logbook feed, so Home Assistant will update (0.7.4 > 0.7.3).
+- Pilot Logbook feed wired in: the addon pushes upcoming flights (route, UTC times, aircraft, flight time) to a pilot_logbook Home Assistant integration on start-up, when a capture changes, and every 6h. Settings shows its status with a "Send to logbook now" button.
+
 ## 0.7.2
 - Fix crash on some iPads/older webviews: "crypto.randomUUID is not a function". Now uses a fallback that works everywhere.
 - Importing a period with no roster (e.g. a future roster not yet published) now says "nothing reported" cleanly instead of erroring, and offers an empty roster to fill by hand.
