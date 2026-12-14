@@ -3,7 +3,8 @@
 // Python provides. Creates/updates/moves calendar events but NEVER deletes in auto mode
 // (so an automatic run can't remove anything), then writes a Drive backup.
 //
-// Usage: node autosync.mjs <captureFile> <settingsFile> <outFile>   (GOOGLE_TOKEN in env)
+// Usage: node autosync.mjs <captureFile> <settingsFile> <outFile> [--parse-only]   (GOOGLE_TOKEN in env)
+// --parse-only: run the parser and write { parserId, warnings, duties } to outFile; no Google calls.
 import fs from 'node:fs';
 import { parseCapture } from './www/js/parser.js';
 import { setOverrides } from './www/js/tz.js';
@@ -11,7 +12,9 @@ import { validateDuty, assignKeys } from './www/js/model.js';
 import { planSync, CATEGORIES } from './www/js/events.js';
 import * as G from './www/js/gcal.js';
 
-const [captureFile, settingsFile, outFile] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const parseOnly = args.includes('--parse-only');
+const [captureFile, settingsFile, outFile] = args;
 const capture = JSON.parse(fs.readFileSync(captureFile, 'utf8'));
 const settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
 const token = process.env.GOOGLE_TOKEN;
@@ -36,6 +39,7 @@ async function run() {
     allDayBusy: settings.daysOffBusy, homeBase: settings.homeBase || 'MEL', emoji: settings.emojiTitles !== false,
     flightSpan: settings.flightSpan || 'duty', layoverStyle: settings.layoverStyle || 'short',
     layoverHours: settings.layoverHours ?? 3, layoverOffsetMin: settings.layoverOffsetMin ?? 30,
+    signOnMin: settings.signOnMin, intlSignOnMin: settings.intlSignOnMin, intlPorts: settings.intlPorts,
   };
 
   const split = settings.splitCalendars !== false;
@@ -88,12 +92,27 @@ async function run() {
   out.ok = failed.length === 0;
 }
 
-run().then(() => {
-  fs.writeFileSync(outFile, JSON.stringify(out));
-  process.exit(0);
-}).catch(e => {
-  out.error = out.error || e.message;
-  out.fatal = e.message;
-  fs.writeFileSync(outFile, JSON.stringify(out));
-  process.exit(0);
-});
+// --parse-only: the scheduler uses this to save the capture in the app before the calendar sync,
+// whatever the outcome of that sync. Parsing is fast and touches nothing but the files given.
+async function parseOnlyRun() {
+  try {
+    const parsed = parseCapture(capture, capture.period);
+    fs.writeFileSync(outFile, JSON.stringify({ at: new Date().toISOString(), ok: true, parserId: parsed.parserId, warnings: parsed.warnings, duties: parsed.duties }));
+  } catch (e) {
+    fs.writeFileSync(outFile, JSON.stringify({ at: new Date().toISOString(), ok: false, error: e.message, parserId: 'none', warnings: [], duties: [] }));
+  }
+}
+
+if (parseOnly) {
+  parseOnlyRun().then(() => process.exit(0));
+} else {
+  run().then(() => {
+    fs.writeFileSync(outFile, JSON.stringify(out));
+    process.exit(0);
+  }).catch(e => {
+    out.error = out.error || e.message;
+    out.fatal = e.message;
+    fs.writeFileSync(outFile, JSON.stringify(out));
+    process.exit(0);
+  });
+}

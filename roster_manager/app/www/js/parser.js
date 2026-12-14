@@ -154,6 +154,7 @@ function classify(duty, pairingDuty, flight, training, desc = '') {
     if (['DH', 'DHD', 'PAX', 'POS', 'DEADHEAD', 'DHF'].includes(d) || ['DH', 'DHD', 'PAX', 'POS'].includes(pd)) return 'POSITIONING';
     return 'FLIGHT';
   }
+  if (/^PDO/.test(d)) return 'DAY_OFF'; // PDO day-off code, whatever description Sabre prints for it
   if (/DEADHEAD|POSITION/.test(ds)) return 'OTHER';
   if (/DAY OFF|\bOFF\b/.test(ds)) return 'DAY_OFF';
   if (/LEAVE|SICK/.test(ds)) return 'LEAVE';
@@ -201,6 +202,7 @@ register({
       if (type === 'LAYOVER') {
         // Layover marker: the layover itself is worked out from the flights; keep the hotel.
         const lastSector = [...duties].reverse().find(x => x.flightNumber);
+        if (lastSector) lastSector.layoverAfter = true; // the layover closes the duty; the next flight starts a new one
         if (row.hotel && lastSector && !/Hotel:/.test(lastSector.notes)) lastSector.notes = `${lastSector.notes ? `${lastSector.notes}\n` : ''}Hotel: ${hotelText(row.hotel)}`;
         continue;
       }

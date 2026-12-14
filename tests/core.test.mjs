@@ -145,3 +145,49 @@ test('calendar bins: day duty, trip (+layover), standby, days off, sim, ground',
   ]);
   assert.ok(buildEventList(duties).every(e => !e.body.colorId), 'calendar colours decide, not per-event colours');
 });
+
+test('grouping: an overnight duty continues onto the next roster day, within the 14 h cap', async () => {
+  const { groupSectors } = await import('../roster_manager/app/www/js/events.js');
+  const S = (n, date, dep, arr, sdt, edt, extra = {}) => newDuty({ type: 'FLIGHT', date, flightNumber: n, dep, arr,
+    start: { dt: sdt, basis: 'local', port: dep }, end: { dt: edt, basis: 'local', port: arr }, ...extra });
+  const L = (dt, port) => ({ dt, basis: 'local', port });
+
+  const d1 = S('VA1', '2026-12-01', 'MEL', 'SYD', '2026-12-01T21:00', '2026-12-01T22:30', { report: L('2026-12-01T20:00', 'MEL') });
+  const d2 = S('VA2', '2026-12-01', 'SYD', 'BNE', '2026-12-01T23:30', '2026-12-02T01:15');
+  const d3 = S('VA3', '2026-12-02', 'BNE', 'OOL', '2026-12-02T02:00', '2026-12-02T03:05', { release: L('2026-12-02T03:40', 'OOL') });
+
+  assert.equal(groupSectors([d1, d2, d3]).length, 1, 'open overnight duty is one duty across the roster-day change');
+  assert.equal(groupSectors([d1, S('VA2', '2026-12-01', 'SYD', 'BNE', '2026-12-01T23:30', '2026-12-02T01:15', { release: L('2026-12-02T01:45', 'BNE') }), d3]).length, 2, 'a sign-off closes the duty');
+  assert.equal(groupSectors([d1, d2, S('VA3', '2026-12-02', 'BNE', 'OOL', '2026-12-02T02:00', '2026-12-02T03:05', { report: L('2026-12-02T01:00', 'BNE') })]).length, 2, 'a report time starts a new duty');
+  assert.equal(groupSectors([d1, { ...d2, layoverAfter: true }, d3]).length, 2, 'a marked layover closes the duty');
+  assert.equal(groupSectors([d1, d2, S('VA3', '2026-12-02', 'BNE', 'OOL', '2026-12-02T12:00', '2026-12-02T13:05')]).length, 2, '20:00 to 13:05 next day is over 14 h: a new duty');
+  assert.equal(groupSectors([d1, d2, d3])[0].length, 3);
+});
+
+test('sign-on: every flying shift starts before its first flight', async () => {
+  const { buildEventList } = await import('../roster_manager/app/www/js/events.js');
+  const L = (date, t, port) => ({ dt: `${date}T${t}`, basis: 'local', port });
+  const start = (ds, opts) => buildEventList(ds, opts)[0].body.start;
+
+  const dom = [F2('VA309', '2026-12-01', 'MEL', 'BNE', '07:12', '08:33'), F2('VA510', '2026-12-01', 'BNE', 'SYD', '09:30', '11:00')];
+  assert.deepEqual(start(dom), { dateTime: '2026-12-01T06:12:00', timeZone: 'Australia/Melbourne' }, 'no report time: 60 min before the first departure');
+  assert.match(buildEventList(dom)[0].body.description, /Sign on: 06:12 MEL local[\s\S]*assumed 60 min before the first departure/);
+
+  // International duties (any sector to/from NAN or DPS) sign on 90 min before.
+  assert.equal(start([F2('VA6', '2026-12-02', 'SYD', 'NAN', '09:00', '13:30')]).dateTime, '2026-12-02T07:30:00');
+  assert.equal(start([F2('VA7', '2026-12-02', 'DPS', 'MEL', '06:40', '12:10')]).dateTime, '2026-12-02T05:10:00', 'coming back from Bali too');
+  const mixed = [F2('VA900', '2026-12-03', 'MEL', 'SYD', '06:00', '07:30'), F2('VA6', '2026-12-03', 'SYD', 'NAN', '08:30', '13:00')];
+  assert.equal(start(mixed).dateTime, '2026-12-03T04:30:00', 'a later international sector makes the whole duty international');
+
+  // The roster's own report time always wins, assumed or not.
+  const rpt = [F2('VA309', '2026-12-04', 'MEL', 'BNE', '07:12', '08:33', { report: L('2026-12-04', '05:45', 'MEL') })];
+  assert.equal(start(rpt).dateTime, '2026-12-04T05:45:00');
+  assert.doesNotMatch(buildEventList(rpt)[0].body.description, /assumed/);
+
+  // Configurable, and untouched when flight events cover flying time only.
+  assert.equal(start(dom, { signOnMin: 45 }).dateTime, '2026-12-01T06:27:00');
+  assert.equal(start(dom, { intlPorts: 'SYD/NAN', intlSignOnMin: 90 }).dateTime, '2026-12-01T05:42:00', 'any separator in the port list');
+  assert.equal(start([F2('VA6', '2026-12-02', 'SYD', 'NAN', '09:00', '13:30')], { intlPorts: '' }).dateTime, '2026-12-02T08:00:00', 'no ports listed: plain sign-on');
+  assert.equal(start(dom, { signOnMin: 0 }).dateTime, '2026-12-01T06:12:00', 'nonsense value falls back to 60');
+  assert.equal(start(dom, { flightSpan: 'flying' }).dateTime, '2026-12-01T07:12:00', 'flying-only span unchanged');
+});

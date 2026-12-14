@@ -10,6 +10,7 @@
 //   report, release,// stamps: report time and duty finish time, if shown
 //   actualStart, actualEnd, // stamps: actual times, if shown
 //   aircraft, notes, annotations: [],
+//   layoverAfter: bool,  // parser: Sabre marked a layover after this sector, so the duty ends here
 //   source: 'parsed' | 'manual', edited: bool, raw: 'source text it came from'
 // }
 // stamp = { dt: 'YYYY-MM-DDTHH:MM', basis: 'local' | 'utc', port: 'BNE' }

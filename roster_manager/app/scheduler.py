@@ -79,6 +79,78 @@ async def run_auto(period, cycle, trigger="schedule"):
         _auto_active = False
 
 
+def _auto_capture_id(cycle):
+    # Stable per publication cycle: a retry of the same Friday updates the same capture instead
+    # of piling up duplicates in the app's history.
+    return f"auto-{cycle}"
+
+
+async def _save_auto_capture(capture, period, cycle):
+    """Parse the raw Sabre capture server-side and save it like any other capture, so the app
+    shows it whatever happens to the calendar sync — and if the sync fails, it's the capture the
+    user confirms and syncs by hand. Returns the capture id, or None when there's nothing to save.
+    """
+    cap_id = _auto_capture_id(cycle)
+    parsed, parse_err = None, None
+    with tempfile.TemporaryDirectory() as tmp:
+        cap_f = Path(tmp) / "capture.json"
+        set_f = Path(tmp) / "settings.json"
+        out_f = Path(tmp) / "parsed.json"
+        cap_f.write_text(json.dumps(capture))
+        set_f.write_text(json.dumps(_settings()))
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "node", str(APP_DIR / "autosync.mjs"), str(cap_f), str(set_f), str(out_f), "--parse-only",
+                cwd=str(APP_DIR), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            await asyncio.wait_for(proc.communicate(), timeout=90)
+            parsed = json.loads(out_f.read_text())
+            if not parsed.get("ok"):
+                parsed, parse_err = None, parsed.get("error") or "parser failed"
+        except Exception as e:  # noqa: BLE001 - saving the capture must never crash the run
+            parse_err = str(e) or e.__class__.__name__
+    duties = (parsed or {}).get("duties") or []
+    warnings = list((parsed or {}).get("warnings") or [])
+    if parse_err:
+        warnings.append(f"The capture couldn't be parsed ({parse_err}).")
+        store.log_add({"kind": "auto", "ok": False, "message": f"Auto capture for {period['start']} couldn't be parsed: {parse_err}"})
+    if not duties and not parse_err:
+        # Nothing on this period yet — the roster usually isn't published at the first try. The
+        # sync step reports it and the scheduler retries later; an empty capture would only confuse.
+        store.log_add({"kind": "auto", "ok": True, "message": f"Auto roster {period['start']}–{period['end']}: nothing reported yet (may not be published)"})
+        return None
+    old = store.cap_get(cap_id) or {}
+    store.cap_put({
+        "id": cap_id,
+        "createdAt": old.get("createdAt") or store.now_iso(),
+        "period": period,
+        "status": old.get("status") if old.get("status") in ("confirmed", "synced", "sync-partial") else "imported",
+        "raw": capture,
+        "parserId": (parsed or {}).get("parserId") or "none",
+        "parseWarnings": warnings,
+        "duties": duties,
+        "auto": True,
+    })
+    if not parse_err:
+        store.log_add({"kind": "auto", "ok": True, "message": f"Auto roster {period['start']}–{period['end']} saved to the app ({len(duties)} duties)"})
+    return cap_id
+
+
+def _mark_auto_capture_synced(cap_id, sync):
+    """An automatic sync adds and updates events without asking, so the saved capture goes
+    straight to 'synced' — no confirmation step for the user."""
+    c = store.cap_get(cap_id)
+    if not c:
+        return
+    now = store.now_iso()
+    c["status"] = "synced"
+    c["confirmedAt"] = c.get("confirmedAt") or now
+    c["syncedAt"] = now
+    c["syncResults"] = {"at": now, "ok": True, "auto": True, "created": sync.get("created", 0),
+                        "updated": sync.get("updated", 0), "moved": sync.get("moved", 0), "removed": 0, "failed": 0}
+    c["drive"] = {**(c.get("drive") or {}), "raw": True, "auto": True}
+    store.cap_put(c)
+
+
 async def _run_auto(period, cycle, trigger):
     global _last_result
     settings = _settings()
@@ -104,6 +176,13 @@ async def _run_auto(period, cycle, trigger):
 
     capture = job.result
     res["notices"] = capture.get("notices") or ""
+
+    # Save the capture in the app first, whatever happens next: it belongs in the history even if
+    # the calendar sync fails — then it's what gets confirmed and synced by hand.
+    res["stage"] = "save"
+    cap_id = await _save_auto_capture(capture, period, cycle)
+    res["captureId"] = cap_id
+
     res["stage"] = "sync"
     try:
         token = await google_api._token(settings)
@@ -163,6 +242,8 @@ async def _run_auto(period, cycle, trigger):
         s = _settings()
         s.update(patch)
         store.kv_set("settings", {k: v for k, v in s.items() if k not in ("_defaults",)})
+    if cap_id:
+        _mark_auto_capture_synced(cap_id, sync)
     store.kv_set("lastCapture", {"start": period["start"], "end": period["end"], "at": res["at"], "auto": True})
     store.kv_set("lastSync", {"at": res["at"], "ok": True, "created": sync.get("created", 0),
                               "updated": sync.get("updated", 0), "removed": 0, "auto": True})

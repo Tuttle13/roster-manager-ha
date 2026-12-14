@@ -106,7 +106,7 @@ class Job:
     def public(self):
         return {
             "id": self.id, "mode": self.mode, "state": self.state, "steps": self.steps, "prompt": self.prompt,
-            "error": self.error, "hasResult": self.result is not None, "shot": self.shot,
+            "error": self.error, "hasResult": self.result is not None, "shot": self.shot, "auto": self.auto,
             "elapsed": round((self.finished or time.time()) - self.started), "period": self.period,
         }
 

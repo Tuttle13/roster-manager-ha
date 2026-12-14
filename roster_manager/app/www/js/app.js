@@ -7,7 +7,7 @@ import { readClipboardPayload, parseCapture, captureText } from './parser.js';
 import { planSync, eventTitle, CATEGORIES } from './events.js';
 import * as G from './google.js';
 
-export const APP_VERSION = '0.7.4 (Home Assistant)';
+export const APP_VERSION = '0.7.5 (Home Assistant)';
 
 const DEFAULT_SETTINGS = {
   sabreUrl: 'https://cia.virginaustralia.com/cia/index.page',
@@ -18,6 +18,9 @@ const DEFAULT_SETTINGS = {
   homeBase: 'MEL',
   emojiTitles: true,
   flightSpan: 'duty',
+  signOnMin: 60,
+  intlSignOnMin: 90,
+  intlPorts: 'NAN,DPS',
   publishDays: 10,
   googleClientId: '',
   calendarName: 'VA Roster',
@@ -287,7 +290,7 @@ async function viewCapture() {
       await api('sabre/start', { method: 'POST', body: { mode: 'capture', period } });
       watchJob($('#jobArea'), async j => {
         btn.disabled = false;
-        if (j.state === 'done') {
+        if (j.state === 'done' && !j.auto) {
           try { await importRaw(await api('sabre/result'), j.period || period); } catch (err) { toast(`Couldn't save the capture: ${err.message}`, 'error', 9000); }
         }
       });
@@ -298,7 +301,11 @@ async function viewCapture() {
     $('#runCapture').disabled = true;
     watchJob($('#jobArea'), async j => {
       $('#runCapture') && ($('#runCapture').disabled = false);
-      if (j.state === 'done' && j.mode === 'capture') await importRaw(await api('sabre/result'), j.period);
+      if (j.state !== 'done' || j.mode !== 'capture') return;
+      // Automatic runs save the roster themselves (server-side) and sync it with no taps — don't
+      // import a second copy here.
+      if (j.auto) { toast('Automatic run finished — the app saves and syncs the roster on its own. See Capture history.', 'info', 9000); return; }
+      await importRaw(await api('sabre/result'), j.period);
     });
   }
 
@@ -550,11 +557,14 @@ async function preparePlan(c, btn) {
     if (!settings.includeDaysOff) duties = duties.filter(d => d.type !== 'DAY_OFF');
     if (!settings.includeDaysOff) duties = duties.filter(d => !(d.type === 'OTHER' && /^BLANK$/i.test(d.code || '')));
     const keyed = assignKeys(duties);
-    const plan = planSync(keyed, existing, c.period, { allDayBusy: settings.daysOffBusy, homeBase: settings.homeBase || 'MEL', emoji: settings.emojiTitles !== false, flightSpan: settings.flightSpan || 'duty', layoverStyle: settings.layoverStyle || 'short', layoverHours: settings.layoverHours ?? 3, layoverOffsetMin: settings.layoverOffsetMin ?? 30, calFor: cat => (split ? cals[cat] : single) });
+    const plan = planSync(keyed, existing, c.period, { allDayBusy: settings.daysOffBusy, homeBase: settings.homeBase || 'MEL', emoji: settings.emojiTitles !== false, flightSpan: settings.flightSpan || 'duty', layoverStyle: settings.layoverStyle || 'short', layoverHours: settings.layoverHours ?? 3, layoverOffsetMin: settings.layoverOffsetMin ?? 30, signOnMin: settings.signOnMin, intlSignOnMin: settings.intlSignOnMin, intlPorts: settings.intlPorts, calFor: cat => (split ? cals[cat] : single) });
     currentPlan = { captureId: c.id, calendarId: cal.id, plan, keyed };
     renderPlan(c, currentPlan);
   } catch (e) {
     toast(e.message, 'error', 8000);
+    // Keep the error on screen too — a toast alone is too easy to miss when a sync doesn't happen.
+    const area = $('#planArea');
+    if (area) area.innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
     if (e instanceof G.AuthError) route();
   } finally { setBusy(btn, false); }
 }
@@ -701,6 +711,12 @@ async function viewSettings() {
         <label>Layover events<select id="layoverStyle"><option value="short" ${settings.layoverStyle !== 'full' ? 'selected' : ''}>Short block: 30 min after sign-off, 3 hours</option><option value="full" ${settings.layoverStyle === 'full' ? 'selected' : ''}>Whole layover</option></select></label>
         <label>Flight events cover<select id="flightSpan"><option value="duty" ${settings.flightSpan !== 'flying' ? 'selected' : ''}>Report → sign off</option><option value="flying" ${settings.flightSpan === 'flying' ? 'selected' : ''}>First departure → last arrival</option></select></label>
       </div>
+      <p class="muted">Every flying shift gets a sign-on period before its first flight. The roster's own report time (Rpt) is used when it has one; otherwise the event starts the time below before the first departure. International ports are three-letter codes, comma-separated.</p>
+      <div class="row">
+        <label>Sign-on (min)<input id="signOnMin" type="number" min="5" max="240" step="5" value="${esc(settings.signOnMin ?? 60)}"></label>
+        <label>International sign-on (min)<input id="intlSignOnMin" type="number" min="5" max="240" step="5" value="${esc(settings.intlSignOnMin ?? 90)}"></label>
+        <label>International ports<input id="intlPorts" maxlength="40" placeholder="NAN,DPS" value="${esc(settings.intlPorts ?? 'NAN,DPS')}"></label>
+      </div>
       <button class="btn" id="saveCal">Save</button> <button class="btn" id="newCal">Start fresh calendars</button>
     </section>
     <section class="panel">
@@ -827,7 +843,7 @@ async function viewSettings() {
     if (!p.get('code') || !p.get('state')) { toast('That doesn\'t look like the text from the Google page.', 'error'); return; }
     try { const r = await G.exchange(p.get('code'), p.get('state')); toast(r.missing?.length ? `Connected, but missing: ${r.missing.join(', ')}` : 'Google connected.', r.missing?.length ? 'error' : 'ok', 8000); route(); } catch (e) { toast(e.message, 'error', 9000); }
   });
-  $('#saveCal').addEventListener('click', async () => { await saveSettings({ splitCalendars: $('#split').checked, calendarName: $('#calName').value.trim() || 'VA Roster', includeDaysOff: $('#incOff').checked, daysOffBusy: $('#offBusy').checked, emojiTitles: $('#emoji').checked, homeBase: ($('#homeBase').value.trim() || 'MEL').toUpperCase(), flightSpan: $('#flightSpan').value, layoverStyle: $('#layoverStyle').value }); toast('Saved.'); });
+  $('#saveCal').addEventListener('click', async () => { await saveSettings({ splitCalendars: $('#split').checked, calendarName: $('#calName').value.trim() || 'VA Roster', includeDaysOff: $('#incOff').checked, daysOffBusy: $('#offBusy').checked, emojiTitles: $('#emoji').checked, homeBase: ($('#homeBase').value.trim() || 'MEL').toUpperCase(), flightSpan: $('#flightSpan').value, layoverStyle: $('#layoverStyle').value, signOnMin: +$('#signOnMin').value, intlSignOnMin: +$('#intlSignOnMin').value, intlPorts: $('#intlPorts').value.trim().toUpperCase() }); toast('Saved.'); });
   $('#newCal').addEventListener('click', async () => {
     if (!(await confirmBox('Start with new, empty roster calendars? The old ones stay in Google Calendar but the app stops updating them.', 'Start fresh'))) return;
     await saveSettings({ calendarId: '', calendars: {}, calendarName: $('#calName').value.trim() || 'VA Roster' });

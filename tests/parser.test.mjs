@@ -51,11 +51,71 @@ test('reads the Sabre Roster Report', () => {
   const evs = buildEventList(d).map(e => e.body);
   const callout = evs.find(e => e.summary === '✈️ MEL CBR MEL');
   assert.ok(callout, 'standby callout sectors grouped: ' + evs.map(e => e.summary).join(' | '));
-  assert.deepEqual(callout.start, { dateTime: '2026-10-30T06:19:00', timeZone: 'Australia/Melbourne' }, 'no report on callout: starts at first departure');
+  assert.deepEqual(callout.start, { dateTime: '2026-10-30T05:19:00', timeZone: 'Australia/Melbourne' }, 'no report on callout: assumed sign-on 60 min before the first departure');
+  assert.match(callout.description, /Sign on: 05:19 MEL local[\s\S]*assumed 60 min before the first departure/);
   assert.deepEqual(callout.end, { dateTime: '2026-10-30T10:05:00', timeZone: 'Australia/Melbourne' }, 'ends at sign off');
   assert.match(callout.description, /Position: FO/);
   assert.ok(evs.some(e => e.summary === '⏱️ Standby Duty'));
   assert.ok(evs.some(e => e.summary === '🏠 Blank day'));
   assert.ok(evs.some(e => e.summary === '🏠 Day off - $ DDO'));
   assert.ok(evs.some(e => e.summary === '✈️ MEL BNE PER'), 'VA309 + VA1234 one duty');
+});
+
+// ---------------- Overnight duties and PDO codes ----------------
+const OH = ['Start Date','Day','Flight Number','Sector','A/C','Duty','Pairing Duty','Rpt','STD','STA','Sign Off','Flt Time','Duty Time','Hotel','Training','Remarks'];
+const oR = (...c) => c.map(t => ({ t: String(t ?? '') }));
+const oCap = rows => ({ format: 'prm-capture', frames: [{ text: 'Roster Report\nTimes shown are in Port Local times', tables: [{ rows: [OH.map(t => ({ t, h: 1 })), ...rows] }] }] });
+const oPeriod = { start: '2026-11-01', end: '2026-11-28' };
+const flights = duties => buildEventList(duties).filter(e => /✈️/.test(e.body.summary));
+
+test('a duty running past midnight stays one event even when Sabre splits it over two roster days', () => {
+  const duties = parseCapture(oCap([
+    oR('05NOV26','WED','VA 900','MEL SYD','73H','FLY','FO','2000','2100','2230','','02:30','','','',''),
+    oR('','','VA 901','SYD BNE','73H','FLY','FO','','2330','0115','','01:45','','','',''),
+    oR('06NOV26','THU','VA 902','BNE OOL','73H','FLY','FO','','0200','0305','0340','01:05','','','',''),
+  ]), oPeriod).duties;
+  const evs = flights(duties);
+  assert.equal(evs.length, 1, 'one flight event: ' + evs.map(e => e.body.summary).join(' | '));
+  const b = evs[0].body;
+  assert.equal(b.summary, '✈️ MEL SYD BNE OOL');
+  assert.deepEqual(b.start, { dateTime: '2026-11-05T20:00:00', timeZone: 'Australia/Melbourne' }, 'starts at the roster report');
+  assert.deepEqual(b.end, { dateTime: '2026-11-06T03:40:00', timeZone: 'Australia/Brisbane' }, 'ends at sign off after midnight');
+  assert.match(b.description, /VA901  SYD 23:30 → BNE 01:15/);
+  assert.match(b.description, /VA902  BNE 02:00 → OOL 03:05/);
+  assert.doesNotMatch(b.description, /assumed/);
+  assert.equal(evs[0].cat, 'trip', 'ends away from home base');
+});
+
+test('overnight continuations stop at a sign-off, a report, a layover marker or the 14 h cap', () => {
+  const first = oR('05NOV26','WED','VA 900','MEL SYD','73H','FLY','FO','2000','2100','2230','','02:30','','','','');
+  const cont = (signOff = '', rpt = '') => oR('','','VA 901','SYD BNE','73H','FLY','FO',rpt,'2330','0115',signOff,'01:45','','','','');
+  const next = (rpt = '') => oR('06NOV26','THU','VA 902','BNE OOL','73H','FLY','FO',rpt,'0200','0305','0340','01:05','','','','');
+  const lo = oR('','','','BNE','','LO','','','','','','','','BNESH','','');
+  const n = rows => flights(parseCapture(oCap(rows), oPeriod).duties).length;
+
+  assert.equal(n([first, cont('0145'), next()]), 2, 'a sign-off on the last sector of the first day closes the duty');
+  assert.equal(n([first, cont(), next('0100')]), 2, 'a report time on the next day starts a new duty');
+  assert.equal(n([first, cont(), lo, next()]), 2, 'a layover marker closes the duty');
+  // 14 h cap: reported 06:00, chaining to a sector signed off 12:00 the next day is 30 h
+  const morning = oR('05NOV26','WED','VA 900','MEL SYD','73H','FLY','FO','0600','0700','0830','','02:30','','','','');
+  const later = oR('06NOV26','THU','VA 901','SYD BNE','73H','FLY','FO','','0930','1100','1200','01:30','','','','');
+  assert.equal(n([morning, later]), 2, 'more than 14 h from report to sign off is a new duty');
+});
+
+test('PDO duty codes are days off, whatever description Sabre prints for them', () => {
+  for (const code of ['PDO', '$PDO', 'PDO1', 'PDO-2']) {
+    const duties = parseCapture(oCap([oR('05NOV26','WED','','MEL','',code,'','','','','','0','','','')]), oPeriod).duties;
+    assert.equal(duties.length, 1, code);
+    assert.equal(duties[0].type, 'DAY_OFF', code);
+    assert.equal(buildEventList(duties)[0].cat, 'off', code);
+    assert.match(buildEventList(duties)[0].body.summary, /Day off/, code);
+  }
+  // a description containing CHECK used to send it to Training/Ground
+  const cap = { format: 'prm-capture', frames: [
+    { text: '', tables: [{ rows: [[{ t: 'Duty' }, { t: '' }], [{ t: 'PDO' }, { t: 'Pre-Deployment Check Brief' }]] }] },
+    { text: '', tables: [{ rows: [OH.map(t => ({ t, h: 1 })), oR('05NOV26','WED','','MEL','','PDO','','','','','','','0','','','')] }] },
+  ] };
+  const duties = parseCapture(cap, oPeriod).duties;
+  assert.equal(duties[0].type, 'DAY_OFF');
+  assert.equal(buildEventList(duties)[0].cat, 'off');
 });

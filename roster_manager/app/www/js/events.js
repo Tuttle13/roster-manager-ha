@@ -112,7 +112,21 @@ function sectorLine(d) {
   return `${d.flightNumber || '—'}${pax}  ${d.dep} ${hm(d.start)} → ${d.arr} ${hm(d.end)}${d.aircraft ? `  ${d.aircraft}` : ''}${ft}`;
 }
 
-// Sectors that form one duty: same roster day, ports chain on, and no sign-off/report in between.
+// Sectors that form one duty: ports chain on, no sign-off/report in between, and either the same
+// roster day or an open overnight continuation. A duty that runs past midnight stays one duty when
+// the next roster day's sectors pick up where it left off — but a flying duty can't exceed 14
+// hours, so the whole duty (report → sign off) must still fit inside that, and a layover Sabre has
+// marked always closes the duty.
+export const MAX_DUTY_MS = 14 * 3600 * 1000;
+
+function withinMaxDuty(g, d) {
+  const start = g[0].report?.dt ? g[0].report : g[0].start;
+  const end = d.release?.dt ? d.release : d.end;
+  const su = stampToUtc(start);
+  const eu = stampToUtc(end);
+  return su != null && eu != null && eu - su <= MAX_DUTY_MS;
+}
+
 export function groupSectors(sorted) {
   const groups = [];
   let g = null;
@@ -120,8 +134,11 @@ export function groupSectors(sorted) {
     const sector = DUTY_TYPES[d.type]?.sector;
     if (!sector) { g = null; continue; }
     const prev = g && g[g.length - 1];
-    const startsNew = !g || prev.date !== d.date || (prev.release && prev.release.dt) || (d.report && d.report.dt) || (prev.arr && d.dep && prev.arr !== d.dep);
-    if (startsNew) { g = [d]; groups.push(g); } else g.push(d);
+    if (!g) { g = [d]; groups.push(g); continue; }
+    const chained = !(prev.arr && d.dep && prev.arr !== d.dep);
+    const open = !(prev.release && prev.release.dt) && !(d.report && d.report.dt);
+    const continues = chained && open && (prev.date === d.date || (!prev.layoverAfter && withinMaxDuty(g, d)));
+    if (!continues) { g = [d]; groups.push(g); } else g.push(d);
   }
   return groups;
 }
@@ -135,6 +152,32 @@ function addMinutes(stamp, minutes) {
 function hoursText(ms) {
   const m = Math.round(ms / 60000);
   return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')} hours`;
+}
+
+// ---------------- Sign-on ----------------
+// A flying shift must always show a sign-on period before its first flight, so the calendar block
+// starts early enough. When the roster's Rpt column gives a report time that wins; otherwise the
+// sign-on is assumed to be 60 min (or 90 min for international duties) before the first departure.
+export const SIGN_ON_DEFAULTS = { signOnMin: 60, intlSignOnMin: 90, intlPorts: 'NAN,DPS' };
+
+function minutesOf(value, fallback) {
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) && n > 0 && n <= 24 * 60 ? n : fallback;
+}
+
+function intlPortsOf(opts) {
+  return String(opts.intlPorts ?? SIGN_ON_DEFAULTS.intlPorts).toUpperCase().split(/[\s,;/]+/).filter(p => /^[A-Z]{3}$/.test(p));
+}
+
+// The sign-on to use when the roster gives none: { stamp, minutes, international } or null.
+export function assumedSignOn(group, opts = {}) {
+  const first = group[0];
+  if (!first || !first.start || !first.start.dt) return null;
+  const ports = intlPortsOf(opts);
+  const international = group.some(d => ports.includes((d.dep || '').toUpperCase()) || ports.includes((d.arr || '').toUpperCase()));
+  const minutes = minutesOf(international ? opts.intlSignOnMin : opts.signOnMin,
+    international ? SIGN_ON_DEFAULTS.intlSignOnMin : SIGN_ON_DEFAULTS.signOnMin);
+  return { stamp: addMinutes(first.start, -minutes), minutes, international };
 }
 
 function finish(body, key, date, cat) {
@@ -165,10 +208,12 @@ function flightGroupEvent(g, opts) {
   const report = g.find(x => x.report?.dt)?.report || null;
   const release = [...g].reverse().find(x => x.release?.dt)?.release || null;
   const span = opts.flightSpan === 'flying' ? 'flying' : 'duty';
-  const start = span === 'duty' && report ? report : first.start;
+  const signOn = span === 'duty' && !report ? assumedSignOn(g, opts) : null;
+  const start = span === 'duty' ? (report || (signOn ? signOn.stamp : first.start)) : first.start;
   const end = span === 'duty' && release ? release : last.end;
   const lines = [];
   if (report) lines.push(`Report: ${describeStamp(report)}`);
+  else if (signOn) lines.push(`Sign on: ${describeStamp(signOn.stamp)} (assumed ${signOn.minutes} min before the first departure${signOn.international ? ', international duty' : ''})`);
   lines.push(...g.map(sectorLine));
   if (release) lines.push(`Sign off: ${describeStamp(release)}`);
   const extras = [...new Set(g.flatMap(x => (x.notes || '').split('\n')).filter(Boolean))];

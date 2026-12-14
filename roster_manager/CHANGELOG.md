@@ -1,3 +1,12 @@
+## 0.7.5
+- Every flying shift now starts with a sign-on period in the calendar. If the roster has a report time (Rpt), it is used as before; if it has none, the flight event begins 60 min before the first departure instead of at departure, so the duty never looks shorter than it is.
+- International duties sign on 90 min before instead: any duty with a sector to or from NAN (Nadi) or DPS (Bali), including one further along the day (MEL→SYD→NAN).
+- Settings → Calendars now has "Sign-on (min)", "International sign-on (min)" and "International ports", so the 60/90 times and the port list are yours to change. The assumed sign-on is labelled "(assumed …)" in the event description; real roster times are never overwritten.
+- Automatic and manual sync use the same rule. Note: the first sync after updating rewrites the start of existing flight events that had no report time.
+- Overnight duties stay one event: a duty that runs past midnight is a single calendar event even when Sabre lists the sectors after midnight under the next roster day. Sectors only merge while the duty is still open (no sign-off yet, no new report time), they chain on at the same airport, there's no layover in between, and the whole duty still fits inside 14 hours — a later duty that doesn't meet that starts its own event.
+- PDO duty codes now always land on the VA Days Off calendar. They used to slip into VA Ground whenever Sabre's description for the code tripped another rule.
+- The automatic Friday run now saves the roster in the app itself, whatever happens next: a successful run syncs with no taps and is marked "synced" in Capture history; if the calendar sync fails, the roster is still waiting in the app to review and sync by hand (with retries, and a phone notification when one is configured). Periods with nothing published yet are no longer saved as empty rosters.
+
 ## 0.7.4
 - Reconciles versions after a parallel 0.7.3: this release contains the 0.7.0-0.7.2 fixes AND the Pilot Logbook feed, so Home Assistant will update (0.7.4 > 0.7.3).
 - Pilot Logbook feed wired in: the addon pushes upcoming flights (route, UTC times, aircraft, flight time) to a pilot_logbook Home Assistant integration on start-up, when a capture changes, and every 6h. Settings shows its status with a "Send to logbook now" button.
